@@ -1,0 +1,12 @@
+# Datasets and Temp Files
+/COPS-X/
+/temp_patient_unzip/
+/processed_data/
+*.zip
+*.csv
+*.parquet
+*.mat
+
+# Environment
+.venv/
+__pycache__/
