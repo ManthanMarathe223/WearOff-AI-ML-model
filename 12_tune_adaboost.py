@@ -1,18 +1,16 @@
 import pandas as pd
 from sklearn.model_selection import GroupKFold, GridSearchCV
-from sklearn.ensemble import AdaBoostClassifier
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.impute import SimpleImputer
 import warnings
+from micromlgen import port
 
-# Suppress warnings for clean output
 warnings.filterwarnings('ignore')
 
-def tune_adaboost():
-    print("=== Hyperparameter Tuning: AdaBoost (Targeting Recall) ===\n")
+def tune_random_forest():
+    print("=== Hyperparameter Tuning: Random Forest (Targeting Recall) ===\n")
     
-    # 1. Load Data
     df = pd.read_parquet("./processed_data/FINAL_66_Patient_Dataset.parquet")
     
     feature_cols = [
@@ -25,47 +23,37 @@ def tune_adaboost():
     y = (df['Target_Next_Hour_Kinesia'] < 0.0).astype(int)
     groups = df['ID']
     
-    # 2. Build the Pipeline (Imputation -> Classification)
-    # Using DecisionTreeClassifier to pass class_weight='balanced' directly to the AdaBoost stumps
-    base_tree = DecisionTreeClassifier(class_weight='balanced', random_state=42)
-    
     pipeline = Pipeline([
         ('imputer', SimpleImputer(strategy='median')),
-        ('adaboost', AdaBoostClassifier(estimator=base_tree, random_state=42))
+        ('rf', RandomForestClassifier(class_weight='balanced', random_state=42))
     ])
     
-    # 3. Define the Grid Search Space
-    # prefix 'adaboost__' routes parameters to the classifier, 'adaboost__estimator__' routes to the base tree
+    # 3. Define the Constrained Grid Search Space (TinyML optimized)
     param_grid = {
-        'adaboost__n_estimators': [50, 100, 200],
-        'adaboost__learning_rate': [0.01, 0.1, 0.5, 1.0],
-        'adaboost__estimator__max_depth': [1, 2] # Testing stumps vs slightly deeper trees
+    'rf__n_estimators': [10, 20, 30],       # Fewer trees
+    'rf__max_depth': [3, 4],                # Shallower trees
+    'rf__min_samples_split': [2, 5]
     }
     
-    # 4. Strict Patient-Disjoint Cross Validation
     gkf = GroupKFold(n_splits=5)
     
-    # We prioritize 'recall' to catch as many OFF states as possible
     grid_search = GridSearchCV(
         estimator=pipeline,
         param_grid=param_grid,
         cv=gkf,
         scoring=['recall', 'f1', 'accuracy'],
-        refit='recall', # The metric used to select the best model
+        refit='recall',
         n_jobs=-1,
         verbose=1
     )
     
-    # 5. Execute Search
     print("Executing Grid Search across 66 patients (This may take a minute)...\n")
     grid_search.fit(X, y, groups=groups)
     
-    # 6. Display Results
     print("=== Tuning Complete ===")
-    print(f"Best Parameters Found for Maximizing Recall:")
+    print("Best Parameters Found for Maximizing Recall:")
     for param, value in grid_search.best_params_.items():
-        # Clean up the prefix for readability
-        clean_param = param.replace('adaboost__', '').replace('estimator__', 'base_')
+        clean_param = param.replace('rf__', '')
         print(f"  - {clean_param}: {value}")
         
     print("\nBest Model Cross-Validated Metrics:")
@@ -76,5 +64,15 @@ def tune_adaboost():
     print(f"  - F1-Score: {cv_results['mean_test_f1'][best_idx]:.3f}")
     print(f"  - Accuracy: {cv_results['mean_test_accuracy'][best_idx]:.3f}")
 
+    print("\nExporting model to C++ using micromlgen...")
+    best_rf_model = grid_search.best_estimator_.named_steps['rf']
+    
+    c_code = port(best_rf_model, classname="WearOffModel")
+    
+    with open("RandomForestModel.h", "w") as f:
+        f.write(c_code)
+        
+    print("✅ RandomForestModel.h generated successfully!")
+
 if __name__ == "__main__":
-    tune_adaboost()
+    tune_random_forest()
